@@ -1,0 +1,16 @@
+{
+  "name": "@repo/inngest-types",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "pnpm run dev:tsc & pnpm run dev:inngest",
+    "dev:tsc": "tsc --watch",
+    "dev:inngest": "npx inngest-cli@latest dev -u http://127.0.0.1:8000/api/inngest --no-discovery"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}
