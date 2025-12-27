@@ -1,15 +1,20 @@
 import logging
 import uuid
+from pathlib import Path
 
 import inngest
 import inngest.fast_api
-from fastapi import FastAPI
+from fastapi import FastAPI, File, Form, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from inngest.experimental import ai
 
 from src.config.settings import settings
 from src.models.types import RAGChunkAndSrc, RAGSearchResult, RAGUpsertPayload
 from src.services.data_loader import embed_texts, load_and_chunk_pdf
 from src.services.vector_db import QdrantStorage
+
+# In-memory storage for Inngest run results (for local development)
+run_results: dict[str, dict] = {}
 
 inngest_client = inngest.Inngest(
     app_id=settings.inngest_app_id,
@@ -44,7 +49,14 @@ async def rag_inngest_pdf(ctx: inngest.Context):
     chunks_and_src = await ctx.step.run("load-and-chunk", lambda: _load(ctx), output_type=RAGChunkAndSrc)
     inngested = await ctx.step.run("embed-and-upsert", lambda: _upsert(chunks_and_src), output_type=RAGUpsertPayload)
 
-    return inngested.model_dump()
+    result = inngested.model_dump()
+    # Store result in memory for polling endpoint
+    run_results[ctx.run_id] = {
+        "status": "Completed",
+        "output": result,
+        "ended_at": None
+    }
+    return result
 
 
 @inngest_client.create_function(
@@ -93,10 +105,90 @@ async def rag_query_pdf_ai(ctx: inngest.Context):
     )
 
     answer = response["choices"][0]["message"]["content"].strip()
-    return {"answer": answer, "sources": found.sources, "num_contexts": len(found.contexts)}
+    result = {"answer": answer, "sources": found.sources,
+              "num_contexts": len(found.contexts)}
+
+    # Store result in memory for polling endpoint
+    run_results[ctx.run_id] = {
+        "status": "Completed",
+        "output": result,
+        "ended_at": None
+    }
+    return result
 
 
 fast_api_app = FastAPI()
+
+# Add CORS middleware
+fast_api_app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Endpoint to get Inngest run status and results
+
+
+@fast_api_app.get("/api/inngest/runs/{run_id}")
+async def get_run_status(run_id: str):
+    """Get the status and output of an Inngest function run from in-memory storage"""
+    if run_id in run_results:
+        return {"run_id": run_id, **run_results[run_id]}
+    else:
+        # Run is still in progress or doesn't exist
+        return {
+            "run_id": run_id,
+            "status": "Running",
+            "output": None,
+            "ended_at": None
+        }
+
+
+# File upload endpoint
+@fast_api_app.post("/api/upload")
+async def upload_pdf(
+    file: UploadFile = File(...),
+    source_id: str | None = Form(None)
+):
+    """Upload a PDF file and trigger Inngest processing"""
+    try:
+        # Validate file type
+        if not file.filename or not file.filename.endswith('.pdf'):
+            return {"error": "Only PDF files are allowed"}
+
+        # Create uploads directory if it doesn't exist
+        uploads_dir = Path("uploads")
+        uploads_dir.mkdir(exist_ok=True)
+
+        # Save file temporarily
+        file_path = uploads_dir / file.filename
+        with open(file_path, "wb") as f:
+            content = await file.read()
+            f.write(content)
+
+        # Trigger Inngest function
+        result = await inngest_client.send(
+            inngest.Event(
+                name="rag/inngest_pdf",
+                data={
+                    "pdf_path": str(file_path),
+                    "source_id": source_id or file.filename
+                }
+            )
+        )
+
+        return {
+            "success": True,
+            "filename": file.filename,
+            "run_ids": result.ids if hasattr(result, 'ids') else []
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e)
+        }
 
 inngest.fast_api.serve(
     fast_api_app,

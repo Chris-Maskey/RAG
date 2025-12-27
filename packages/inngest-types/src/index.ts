@@ -31,6 +31,27 @@ export interface QueryPdfOutput {
 }
 
 /**
+ * Status of an Inngest function run
+ */
+export type InngestRunStatus =
+  | "Running"
+  | "Completed"
+  | "Failed"
+  | "Cancelled"
+  | "error";
+
+/**
+ * Response from the Inngest run status endpoint
+ */
+export interface InngestRunResponse {
+  run_id: string;
+  status: InngestRunStatus;
+  output?: QueryPdfOutput | IngestPdfOutput;
+  ended_at?: string;
+  error?: string;
+}
+
+/**
  * Inngest event types for the RAG system
  */
 export interface InngestEvents {
